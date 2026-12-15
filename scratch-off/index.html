@@ -239,6 +239,10 @@
     let currentHoliday = 'christmas';
     let currentIndex = 0;
     let celebrated = false;
+    let designMask = null;
+    let designPixelCount = 0;
+    let lastW = 0;
+    let lastH = 0;
 
     function getHolidayFromURL() {
       const params = new URLSearchParams(location.search);
@@ -295,19 +299,60 @@
       });
     }
 
-    function loadArt() {
+    function buildDesignMask(src) {
+      return new Promise(resolve => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const off = document.createElement('canvas');
+          const w = canvas.width;
+          const h = canvas.height;
+          off.width = w;
+          off.height = h;
+          const octx = off.getContext('2d');
+          octx.drawImage(img, 0, 0, w, h);
+          const data = octx.getImageData(0, 0, w, h).data;
+          const mask = new Uint8Array(w * h);
+          let count = 0;
+          for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+            const r = data[i], g = data[i+1], b = data[i+2];
+            if (r > 20 || g > 20 || b > 20) {
+              mask[p] = 1;
+              count++;
+            }
+          }
+          designMask = mask;
+          designPixelCount = count;
+          resolve();
+        };
+        img.onerror = () => {
+          designMask = null;
+          designPixelCount = 0;
+          resolve();
+        };
+        img.src = src;
+      });
+    }
+
+    async function loadArt() {
       const item = art[currentHoliday][currentIndex];
       under.style.backgroundImage = `url(${item.color})`;
       outlineEl.style.backgroundImage = `url(${item.outline})`;
       paintCover();
       pctEl.textContent = '0';
+      await buildDesignMask(item.color);
     }
 
     function sizeCanvas() {
       const rect = card.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(rect.width * dpr);
-      canvas.height = Math.round(rect.height * dpr);
+      const w = Math.round(rect.width * dpr);
+      const h = Math.round(rect.height * dpr);
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      canvas.width = w;
+      canvas.height = h;
       canvas.style.width = rect.width + 'px';
       canvas.style.height = rect.height + 'px';
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -380,14 +425,15 @@
 
     function updatePercent() {
       try {
+        if (!designMask || designPixelCount === 0) return;
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        let transparent = 0;
-        const step = 16;
-        for (let i = 3; i < data.length; i += step) {
-          if (data[i] < 10) transparent++;
+        let scratched = 0;
+        const step = 4;
+        for (let p = 0, i = 3; p < designMask.length; p += step, i += step * 4) {
+          if (designMask[p] && data[i] < 10) scratched++;
         }
-        const sampled = Math.ceil(data.length / 4 / (step / 4));
-        const pct = Math.min(100, Math.round((transparent / sampled) * 100));
+        const sampledDesign = Math.ceil(designPixelCount / step);
+        const pct = Math.min(100, Math.round((scratched / sampledDesign) * 100));
         pctEl.textContent = pct;
         if (pct >= 100 && !celebrated) {
           celebrated = true;
@@ -473,7 +519,12 @@
       }
     });
 
-    window.addEventListener('resize', sizeCanvas);
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(sizeCanvas, 150);
+    });
+
     currentHoliday = getHolidayFromURL();
     setHolidayInURL(currentHoliday);
     buildTabs();
